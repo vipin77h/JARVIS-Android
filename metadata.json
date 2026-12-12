@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS",
+  "description": "Local-first personal AI operating assistant for Android with offline command routing, voice control, notification intelligence, and CCSHAU/agriculture/government opportunity radars.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">JARVIS</string>
+    <string name="jarvis_tagline">Personal Intelligence. Always Organized. Always Ready.</string>
+    <string name="shortcut_voice_short">Voice Command</string>
+    <string name="shortcut_voice_long">Ask JARVIS by Voice</string>
+    <string name="shortcut_briefing_short">Daily Briefing</string>
+    <string name="shortcut_briefing_long">Open Today\'s Briefing</string>
+    <string name="qs_tile_label">Ask JARVIS</string>
+    <string name="notification_listener_label">JARVIS Notification Intelligence</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_assistant">Assistant</string>
+    <string name="nav_notifications">Alerts</string>
+    <string name="nav_opportunities">Radar</string>
+    <string name="nav_memory">Memory</string>
+    <string name="nav_settings">Settings</string>
+</resources>

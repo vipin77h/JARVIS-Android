@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="voice_command"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="com.vipin77h.jarvis.ACTION_VOICE_COMMAND"
+            android:targetPackage="com.vipin77h.jarvis"
+            android:targetClass="com.vipin77h.jarvis.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="daily_briefing"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_briefing_short"
+        android:shortcutLongLabel="@string/shortcut_briefing_long">
+        <intent
+            android:action="com.vipin77h.jarvis.ACTION_DAILY_BRIEFING"
+            android:targetPackage="com.vipin77h.jarvis"
+            android:targetClass="com.vipin77h.jarvis.MainActivity" />
+    </shortcut>
+</shortcuts>
