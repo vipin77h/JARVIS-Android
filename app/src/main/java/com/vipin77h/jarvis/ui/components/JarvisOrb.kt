@@ -72,9 +72,14 @@ fun JarvisCoreOrb(
             animation = tween(
                 durationMillis = when (status) {
                     AssistantVoiceStatus.IDLE -> 11000
-                    AssistantVoiceStatus.LISTENING -> 4200
-                    AssistantVoiceStatus.THINKING -> 2400
-                    AssistantVoiceStatus.SPEAKING -> 3400
+                    AssistantVoiceStatus.WAKE_STANDBY -> 7500
+                    AssistantVoiceStatus.LISTENING -> 3800
+                    AssistantVoiceStatus.THINKING -> 2200
+                    AssistantVoiceStatus.SEARCHING -> 1900
+                    AssistantVoiceStatus.EXECUTING -> 1600
+                    AssistantVoiceStatus.SPEAKING -> 3200
+                    AssistantVoiceStatus.INTERRUPTED -> 4500
+                    AssistantVoiceStatus.ERROR -> 9000
                 },
                 easing = LinearEasing
             )
@@ -98,9 +103,14 @@ fun JarvisCoreOrb(
 
     val activeAccent = when (status) {
         AssistantVoiceStatus.IDLE -> JarvisElectricBlue
+        AssistantVoiceStatus.WAKE_STANDBY -> JarvisIndigoPulse
         AssistantVoiceStatus.LISTENING -> JarvisCyanGlow
         AssistantVoiceStatus.THINKING -> JarvisAmberWarning
+        AssistantVoiceStatus.SEARCHING -> JarvisCyanGlow
+        AssistantVoiceStatus.EXECUTING -> JarvisElectricBlue
         AssistantVoiceStatus.SPEAKING -> JarvisEmeraldOk
+        AssistantVoiceStatus.INTERRUPTED -> JarvisAmberWarning
+        AssistantVoiceStatus.ERROR -> com.vipin77h.jarvis.ui.theme.JarvisCrimsonAlert
     }
 
     Column(
@@ -198,10 +208,17 @@ fun JarvisCoreOrb(
 
         StatusPill(status = status, accent = activeAccent)
 
-        if (status == AssistantVoiceStatus.LISTENING || status == AssistantVoiceStatus.SPEAKING) {
+        if (status == AssistantVoiceStatus.LISTENING ||
+            status == AssistantVoiceStatus.SPEAKING ||
+            status == AssistantVoiceStatus.WAKE_STANDBY
+        ) {
             Spacer(modifier = Modifier.height(8.dp))
             SubtleWaveformBar(
-                amplitude = if (status == AssistantVoiceStatus.SPEAKING) 0.55f else smoothAmp.coerceAtLeast(0.18f),
+                amplitude = when (status) {
+                    AssistantVoiceStatus.SPEAKING -> 0.55f
+                    AssistantVoiceStatus.WAKE_STANDBY -> smoothAmp.coerceAtLeast(0.08f)
+                    else -> smoothAmp.coerceAtLeast(0.18f)
+                },
                 accent = activeAccent,
                 modifier = Modifier
                     .fillMaxWidth(0.55f)
@@ -214,10 +231,15 @@ fun JarvisCoreOrb(
 @Composable
 private fun StatusPill(status: AssistantVoiceStatus, accent: Color) {
     val label = when (status) {
-        AssistantVoiceStatus.IDLE -> "STANDBY · TAP TO SPEAK"
+            AssistantVoiceStatus.IDLE -> "STANDBY · TAP TO SPEAK"
+        AssistantVoiceStatus.WAKE_STANDBY -> "WAKE STANDBY · SAY \"HEY JARVIS\""
         AssistantVoiceStatus.LISTENING -> "MIC ACTIVE · LISTENING"
-        AssistantVoiceStatus.THINKING -> "PROCESSING OFFLINE"
+        AssistantVoiceStatus.THINKING -> "PROCESSING..."
+        AssistantVoiceStatus.SEARCHING -> "SEARCHING..."
+        AssistantVoiceStatus.EXECUTING -> "EXECUTING ACTION..."
         AssistantVoiceStatus.SPEAKING -> "SPEAKING RESPONSE"
+        AssistantVoiceStatus.INTERRUPTED -> "INTERRUPTED · LISTENING"
+        AssistantVoiceStatus.ERROR -> "VOICE ISSUE · TAP TO RETRY"
     }
     Row(
         modifier = Modifier

@@ -9,6 +9,8 @@ enum class LanguageHint {
 enum class JarvisIntentType {
     OPEN_APP,
     OPEN_WEBSITE,
+    WEB_SEARCH,
+    LAUNCH_NAVIGATION,
     CREATE_REMINDER,
     SAVE_NOTE,
     SAVE_BUSINESS_IDEA,
@@ -21,9 +23,13 @@ enum class JarvisIntentType {
     OPPORTUNITY_PLANNER,
     SPEAK_TIME,
     SET_ALARM,
+    SHOW_ALARMS,
     PREPARE_WHATSAPP,
     OPEN_ANDROID_SETTINGS,
+    BATTERY_SETTINGS,
     DAILY_BRIEFING,
+    COMPOUND_MULTI_STEP,
+    UNSUPPORTED_ACTION,
     AMBIGUOUS_CLARIFICATION,
     UNKNOWN
 }
@@ -33,7 +39,8 @@ data class CommandMatch(
     val confidence: Float,
     val languageHint: LanguageHint,
     val parameters: Map<String, String> = emptyMap(),
-    val clarificationQuestion: String? = null
+    val clarificationQuestion: String? = null,
+    val subSteps: List<CommandMatch> = emptyList()
 )
 
 data class PendingSensitiveAction(
@@ -54,8 +61,8 @@ data class CommandExecutionResult(
 )
 
 /**
- * Extension point for optional future cloud AI integration.
- * Explicitly disabled in V1 to guarantee zero-cost offline operation and strict privacy.
+ * Extension point for optional Cloud AI integration.
+ * Runs only when explicit user consent is granted and device is online.
  */
 interface OptionalCloudAiEngine {
     val isConfigured: Boolean
@@ -65,8 +72,8 @@ interface OptionalCloudAiEngine {
 
 class DisabledCloudAiEngine : OptionalCloudAiEngine {
     override val isConfigured: Boolean = false
-    override val statusLabel: String = "Disabled in V1 (Offline-First Zero-Cost Mode)"
+    override val statusLabel: String = "Offline Engine Active (Enable Cloud Gemini in Live Mode or Settings)"
 
     override suspend fun assist(prompt: String): Result<String> =
-        Result.failure(IllegalStateException("Cloud AI is disabled in JARVIS V1. Running offline command engine."))
+        Result.failure(IllegalStateException("Cloud AI is not enabled."))
 }

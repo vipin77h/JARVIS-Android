@@ -1,12 +1,15 @@
 package com.vipin77h.jarvis.ui.viewmodel
 
 import android.app.Application
+import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vipin77h.jarvis.JarvisApplication
+import com.vipin77h.jarvis.core.ai.LiveTurnProgress
 import com.vipin77h.jarvis.core.automation.JarvisNotificationListenerService
 import com.vipin77h.jarvis.core.briefing.DailyBriefingSummary
 import com.vipin77h.jarvis.core.command.CommandExecutionResult
+import com.vipin77h.jarvis.core.command.CommandMatch
 import com.vipin77h.jarvis.core.command.JarvisIntentType
 import com.vipin77h.jarvis.core.command.PendingSensitiveAction
 import com.vipin77h.jarvis.core.data.JarvisSettingsState
@@ -14,7 +17,9 @@ import com.vipin77h.jarvis.core.database.entity.AcademicNoticeEntity
 import com.vipin77h.jarvis.core.database.entity.AutomationRuleEntity
 import com.vipin77h.jarvis.core.database.entity.BusinessIdeaEntity
 import com.vipin77h.jarvis.core.database.entity.ConversationHistoryEntity
+import com.vipin77h.jarvis.core.database.entity.ConversationSessionEntity
 import com.vipin77h.jarvis.core.database.entity.ExecutionLogEntity
+import com.vipin77h.jarvis.core.database.entity.LiveConversationTurnEntity
 import com.vipin77h.jarvis.core.database.entity.NotificationRecordEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunityEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunitySourceEntity
@@ -26,12 +31,22 @@ import com.vipin77h.jarvis.core.opportunities.AgriBusinessEvaluation
 import com.vipin77h.jarvis.core.opportunities.AgriBusinessRadarCatalog
 import com.vipin77h.jarvis.core.planner.PlannerExecutionReport
 import com.vipin77h.jarvis.core.voice.AssistantVoiceStatus
+import com.vipin77h.jarvis.core.voice.JarvisVoiceManager
+import com.vipin77h.jarvis.core.voice.JarvisWakeWordService
+import com.vipin77h.jarvis.core.voice.VoiceOptionInfo
+import com.vipin77h.jarvis.core.voice.WakeServiceStatus
 import com.vipin77h.jarvis.core.workers.JarvisWorkScheduler
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -39,6 +54,12 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+enum class AssistantMode {
+    COMMAND,
+    LIVE_CONVERSATION
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as JarvisApplication).container
     private val repository = container.repository
@@ -52,6 +73,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val briefingBuilder = container.briefingBuilder
     private val gmailService = container.gmailService
     private val backupManager = container.backupManager
+    private val conversationEngine = container.conversationEngine
 
     val settings: StateFlow<JarvisSettingsState> = preferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JarvisSettingsState())
@@ -83,6 +105,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val conversationHistory: StateFlow<List<ConversationHistoryEntity>> = repository.conversationHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val conversationSessions: StateFlow<List<ConversationSessionEntity>> = repository.conversationSessions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val automationRules: StateFlow<List<AutomationRuleEntity>> = repository.automationRules
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -94,6 +119,41 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val voiceAmplitude: StateFlow<Float> = voiceManager.amplitudeLevel
     val voiceError: StateFlow<String?> = voiceManager.lastError
     val voiceLatencyMs: StateFlow<Long?> = voiceManager.lastActivationLatencyMs
+    val availableVoices: StateFlow<List<VoiceOptionInfo>> = voiceManager.availableVoices
+
+    val wakeServiceStatus: StateFlow<WakeServiceStatus> = JarvisWakeWordService.serviceStatus
+    val wakeStandbyAmplitude: StateFlow<Float> = JarvisWakeWordService.standbyAmplitude
+
+    private val _assistantMode = MutableStateFlow(AssistantMode.COMMAND)
+    val assistantMode: StateFlow<AssistantMode> = _assistantMode.asStateFlow()
+
+    private val _activeSessionId = MutableStateFlow(UUID.randomUUID().toString())
+    val activeSessionId: StateFlow<String> = _activeSessionId.asStateFlow()
+
+    val activeLiveTurns: StateFlow<List<LiveConversationTurnEntity>> = _activeSessionId
+        .flatMapLatest { sessionId -> repository.observeLiveTurns(sessionId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isLiveCallActive = MutableStateFlow(false)
+    val isLiveCallActive: StateFlow<Boolean> = _isLiveCallActive.asStateFlow()
+
+    private val _isLiveMuted = MutableStateFlow(false)
+    val isLiveMuted: StateFlow<Boolean> = _isLiveMuted.asStateFlow()
+
+    private val _streamingReplyText = MutableStateFlow("")
+    val streamingReplyText: StateFlow<String> = _streamingReplyText.asStateFlow()
+
+    private val _liveErrorBanner = MutableStateFlow<String?>(null)
+    val liveErrorBanner: StateFlow<String?> = _liveErrorBanner.asStateFlow()
+
+    private val _historySearchResults = MutableStateFlow<List<LiveConversationTurnEntity>>(emptyList())
+    val historySearchResults: StateFlow<List<LiveConversationTurnEntity>> = _historySearchResults.asStateFlow()
+
+    private val _isCalibratingWakeWord = MutableStateFlow(false)
+    val isCalibratingWakeWord: StateFlow<Boolean> = _isCalibratingWakeWord.asStateFlow()
+
+    private val _ignoringBatteryOptimizations = MutableStateFlow(automation.isIgnoringBatteryOptimizations())
+    val ignoringBatteryOptimizations: StateFlow<Boolean> = _ignoringBatteryOptimizations.asStateFlow()
 
     private val _pendingConfirmation = MutableStateFlow<PendingSensitiveAction?>(null)
     val pendingConfirmation: StateFlow<PendingSensitiveAction?> = _pendingConfirmation.asStateFlow()
@@ -113,15 +173,58 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _notificationAccessGranted = MutableStateFlow(automation.isNotificationListenerEnabled())
     val notificationAccessGranted: StateFlow<Boolean> = _notificationAccessGranted.asStateFlow()
 
+    private val _navigationRequests = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val navigationRequests: SharedFlow<String> = _navigationRequests.asSharedFlow()
+
     val agriEvaluations: List<AgriBusinessEvaluation> = AgriBusinessRadarCatalog.getHaryanaSmallScaleEvaluations()
+
+    private var liveTurnJob: Job? = null
 
     init {
         voiceManager.initializeTts("en-IN")
         refreshBriefing()
+        observeWakeEvents()
+        observeVoiceConfigChanges()
+        restoreWakeServiceIfEnabled()
+    }
+
+    private fun observeVoiceConfigChanges() {
+        viewModelScope.launch {
+            preferences.settingsFlow.collect { s ->
+                voiceManager.updateVoiceConfig(
+                    languageTag = s.voiceLanguage,
+                    speechRate = s.voiceSpeechRate,
+                    speechPitch = s.voicePitch,
+                    preferredVoiceName = s.preferredTtsVoiceName,
+                    soundFeedbackEnabled = s.voiceSoundFeedbackEnabled,
+                    inactivityTimeoutSec = s.liveInactivityTimeoutSec
+                )
+            }
+        }
+    }
+
+    private fun observeWakeEvents() {
+        viewModelScope.launch {
+            JarvisWakeWordService.wakeEvents.collect {
+                onWakeWordTriggered()
+            }
+        }
+    }
+
+    private fun restoreWakeServiceIfEnabled() {
+        viewModelScope.launch {
+            val s = preferences.settingsFlow.first()
+            val hasMic = getApplication<Application>()
+                .checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (s.wakeWordEnabled && hasMic && wakeServiceStatus.value == WakeServiceStatus.STOPPED) {
+                JarvisWakeWordService.start(getApplication())
+            }
+        }
     }
 
     fun refreshPermissionSnapshot() {
         _notificationAccessGranted.value = automation.isNotificationListenerEnabled()
+        _ignoringBatteryOptimizations.value = automation.isIgnoringBatteryOptimizations()
     }
 
     fun dismissBanner() {
@@ -130,6 +233,256 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun showBanner(message: String) {
         _statusBanner.value = message
+    }
+
+    fun setAssistantMode(mode: AssistantMode) {
+        if (_assistantMode.value == mode) return
+        if (mode == AssistantMode.COMMAND && _isLiveCallActive.value) {
+            endLiveConversation()
+        }
+        _assistantMode.value = mode
+    }
+
+    fun onWakeWordTriggered() {
+        _assistantMode.value = AssistantMode.LIVE_CONVERSATION
+        _isLiveCallActive.value = true
+        _isLiveMuted.value = false
+        _liveErrorBanner.value = null
+        _navigationRequests.tryEmit("assistant")
+        JarvisWakeWordService.pauseForActiveConversation(getApplication())
+
+        if (settings.value.speakResponses) {
+            voiceManager.speak("Yes, I'm listening.", settings.value.voiceLanguage) {
+                if (_isLiveCallActive.value && !_isLiveMuted.value) {
+                    startLiveListeningTurn()
+                }
+            }
+        } else {
+            startLiveListeningTurn()
+        }
+    }
+
+    fun startLiveConversation() {
+        _assistantMode.value = AssistantMode.LIVE_CONVERSATION
+        _isLiveCallActive.value = true
+        _isLiveMuted.value = false
+        _liveErrorBanner.value = null
+        JarvisWakeWordService.pauseForActiveConversation(getApplication())
+        startLiveListeningTurn()
+    }
+
+    fun endLiveConversation() {
+        liveTurnJob?.cancel()
+        liveTurnJob = null
+        _isLiveCallActive.value = false
+        _isLiveMuted.value = false
+        _streamingReplyText.value = ""
+        voiceManager.stopListening(preserveContinuousMode = false)
+        voiceManager.stopSpeaking()
+        if (settings.value.wakeWordEnabled) {
+            JarvisWakeWordService.resumeAfterConversation(getApplication())
+            voiceManager.setIdle(wakeStandby = true)
+        } else {
+            voiceManager.setIdle(wakeStandby = false)
+        }
+    }
+
+    fun toggleLiveMute() {
+        val nextMuted = !_isLiveMuted.value
+        _isLiveMuted.value = nextMuted
+        if (nextMuted) {
+            voiceManager.stopListening(preserveContinuousMode = false)
+        } else if (_isLiveCallActive.value) {
+            startLiveListeningTurn()
+        }
+    }
+
+    fun interruptSpeakingAndListen() {
+        liveTurnJob?.cancel()
+        liveTurnJob = null
+        _streamingReplyText.value = ""
+        _isLiveCallActive.value = true
+        _isLiveMuted.value = false
+        voiceManager.interruptAndListen(
+            languageTag = settings.value.voiceLanguage,
+            continuousMode = true,
+            onInactivityTimeout = { handleLiveInactivityTimeout() },
+            onErrorExhausted = { err ->
+                _liveErrorBanner.value = err
+            },
+            onResult = { transcript ->
+                submitLiveMessage(transcript)
+            }
+        )
+    }
+
+    private fun handleLiveInactivityTimeout() {
+        _isLiveCallActive.value = false
+        _isLiveMuted.value = false
+        if (settings.value.wakeWordEnabled) {
+            JarvisWakeWordService.resumeAfterConversation(getApplication())
+            voiceManager.setIdle(wakeStandby = true)
+            _statusBanner.value = "Live listening paused after inactivity. Say \"Hey JARVIS\" anytime."
+        } else {
+            voiceManager.setIdle(wakeStandby = false)
+            _statusBanner.value = "Live listening paused after inactivity. Tap Start Live Voice to resume."
+        }
+    }
+
+    private fun startLiveListeningTurn() {
+        if (!_isLiveCallActive.value || _isLiveMuted.value) return
+        _liveErrorBanner.value = null
+        voiceManager.startListening(
+            languageTag = settings.value.voiceLanguage,
+            continuousMode = true,
+            onInactivityTimeout = { handleLiveInactivityTimeout() },
+            onErrorExhausted = { err ->
+                _liveErrorBanner.value = err
+            },
+            onResult = { transcript ->
+                submitLiveMessage(transcript)
+            }
+        )
+    }
+
+    fun submitLiveMessage(rawInput: String) {
+        val clean = rawInput.trim()
+        if (clean.isBlank()) return
+        liveTurnJob?.cancel()
+        _liveErrorBanner.value = null
+        _streamingReplyText.value = ""
+        voiceManager.setThinking()
+
+        liveTurnJob = viewModelScope.launch {
+            val sessionId = _activeSessionId.value
+            val snapshot = repository.getLiveTurnsSnapshot(sessionId)
+            val currentSettings = settings.value
+            val sessionTitle = snapshot.firstOrNull()?.conversationTitle ?: clean.take(48)
+
+            conversationEngine.processLiveTurn(
+                userInput = clean,
+                recentTurns = snapshot,
+                ownerName = currentSettings.ownerName,
+                preferredVoiceLanguage = currentSettings.voiceLanguage,
+                cloudAiConsentGranted = currentSettings.cloudAiConsentGranted,
+                executeDeviceCommand = { match, raw ->
+                    updateVisualStateForIntent(match.intent)
+                    executeCommandMatch(match.intent, match.parameters, match.clarificationQuestion, raw, match.subSteps)
+                }
+            ).collect { progress ->
+                when (progress) {
+                    is LiveTurnProgress.StreamingText -> {
+                        _streamingReplyText.value = progress.text
+                    }
+                    is LiveTurnProgress.Finished -> {
+                        _streamingReplyText.value = ""
+                        val res = progress.result
+                        if (res.isError) {
+                            _liveErrorBanner.value = res.replyText
+                        }
+
+                        if (currentSettings.saveConversationsEnabled && !res.isError) {
+                            repository.saveLiveTurn(
+                                conversationId = sessionId,
+                                conversationTitle = sessionTitle,
+                                userMessage = res.userMessage,
+                                aiResponse = res.replyText,
+                                language = res.languageHint.name,
+                                providerLabel = res.providerLabel
+                            )
+                        }
+
+                        val shouldResumeAutoListen = _isLiveCallActive.value &&
+                            !_isLiveMuted.value &&
+                            !res.requiresCloudConsent &&
+                            !res.isError
+
+                        val spokenTag = JarvisVoiceManager.resolveReplyLanguageTag(
+                            replyText = res.replyText,
+                            detectedHint = res.languageHint,
+                            preferredLanguageTag = currentSettings.voiceLanguage,
+                            autoDetectLanguage = currentSettings.autoDetectLanguage
+                        )
+
+                        if (currentSettings.speakResponses) {
+                            voiceManager.speak(res.replyText, spokenTag) {
+                                if (shouldResumeAutoListen) {
+                                    startLiveListeningTurn()
+                                } else {
+                                    voiceManager.setIdle(wakeStandby = currentSettings.wakeWordEnabled && !_isLiveCallActive.value)
+                                }
+                            }
+                        } else if (shouldResumeAutoListen) {
+                            startLiveListeningTurn()
+                        } else {
+                            voiceManager.setIdle(wakeStandby = currentSettings.wakeWordEnabled && !_isLiveCallActive.value)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateVisualStateForIntent(intent: JarvisIntentType) {
+        when (intent) {
+            JarvisIntentType.WEB_SEARCH,
+            JarvisIntentType.CCSHAU_UPDATES,
+            JarvisIntentType.OPPORTUNITY_PLANNER,
+            JarvisIntentType.SEARCH_MEMORY -> voiceManager.setSearching()
+            JarvisIntentType.OPEN_APP,
+            JarvisIntentType.OPEN_WEBSITE,
+            JarvisIntentType.LAUNCH_NAVIGATION,
+            JarvisIntentType.CREATE_REMINDER,
+            JarvisIntentType.SAVE_NOTE,
+            JarvisIntentType.SAVE_BUSINESS_IDEA,
+            JarvisIntentType.CREATE_TASK,
+            JarvisIntentType.SET_ALARM,
+            JarvisIntentType.SHOW_ALARMS,
+            JarvisIntentType.OPEN_ANDROID_SETTINGS,
+            JarvisIntentType.BATTERY_SETTINGS,
+            JarvisIntentType.PREPARE_WHATSAPP,
+            JarvisIntentType.COMPOUND_MULTI_STEP -> voiceManager.setExecuting()
+            else -> voiceManager.setThinking()
+        }
+    }
+
+    fun startNewLiveSession() {
+        liveTurnJob?.cancel()
+        _streamingReplyText.value = ""
+        _liveErrorBanner.value = null
+        _activeSessionId.value = UUID.randomUUID().toString()
+    }
+
+    fun selectLiveSession(sessionId: String) {
+        liveTurnJob?.cancel()
+        _streamingReplyText.value = ""
+        _liveErrorBanner.value = null
+        _activeSessionId.value = sessionId
+    }
+
+    fun deleteLiveSession(sessionId: String) {
+        viewModelScope.launch {
+            repository.deleteConversationSession(sessionId)
+            if (_activeSessionId.value == sessionId) {
+                _activeSessionId.value = UUID.randomUUID().toString()
+            }
+            _statusBanner.value = "Conversation deleted."
+        }
+    }
+
+    fun clearAllLiveSessions() {
+        viewModelScope.launch {
+            repository.clearAllLiveConversations()
+            _activeSessionId.value = UUID.randomUUID().toString()
+            _historySearchResults.value = emptyList()
+            _statusBanner.value = "All live conversation history cleared."
+        }
+    }
+
+    fun searchLiveHistory(query: String) {
+        viewModelScope.launch {
+            _historySearchResults.value = repository.searchLiveConversationHistory(query)
+        }
     }
 
     fun refreshBriefing(speakAloud: Boolean = false) {
@@ -143,6 +496,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleVoiceListening() {
+        if (_assistantMode.value == AssistantMode.LIVE_CONVERSATION) {
+            if (_isLiveCallActive.value) endLiveConversation() else startLiveConversation()
+            return
+        }
         if (voiceStatus.value == AssistantVoiceStatus.LISTENING) {
             voiceManager.stopListening()
         } else {
@@ -156,13 +513,30 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         voiceManager.stopSpeaking()
     }
 
+    fun onAppBackgrounded() {
+        // Release active SpeechRecognizer on background unless dedicated wake-word FGS handles standby.
+        if (voiceStatus.value == AssistantVoiceStatus.LISTENING) {
+            voiceManager.stopListening(preserveContinuousMode = false)
+        }
+        if (_isLiveCallActive.value) {
+            endLiveConversation()
+        } else {
+            voiceManager.stopSpeaking()
+        }
+    }
+
     fun submitCommand(rawText: String) {
         val trimmed = rawText.trim()
         if (trimmed.isBlank()) return
+        if (_assistantMode.value == AssistantMode.LIVE_CONVERSATION) {
+            submitLiveMessage(trimmed)
+            return
+        }
 
         viewModelScope.launch {
             voiceManager.setThinking()
             val match = commandRegistry.recognize(trimmed)
+            updateVisualStateForIntent(match.intent)
             repository.appendConversation(
                 role = "USER",
                 message = trimmed,
@@ -171,7 +545,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 confidence = match.confidence
             )
 
-            val result = executeCommandMatch(match.intent, match.parameters, match.clarificationQuestion, trimmed)
+            val result = executeCommandMatch(
+                intent = match.intent,
+                params = match.parameters,
+                clarification = match.clarificationQuestion,
+                original = trimmed,
+                subSteps = match.subSteps
+            )
             repository.appendConversation(
                 role = "JARVIS",
                 message = result.replyText,
@@ -184,10 +564,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 _pendingConfirmation.value = result.pendingConfirmation
             }
 
-            if (settings.value.speakResponses) {
-                voiceManager.speak(result.replyText, settings.value.voiceLanguage)
+            val currentSettings = settings.value
+            val spokenTag = JarvisVoiceManager.resolveReplyLanguageTag(
+                replyText = result.replyText,
+                detectedHint = result.languageHint,
+                preferredLanguageTag = currentSettings.voiceLanguage,
+                autoDetectLanguage = currentSettings.autoDetectLanguage
+            )
+            if (currentSettings.speakResponses) {
+                voiceManager.speak(result.replyText, spokenTag)
             } else {
-                voiceManager.setIdle()
+                voiceManager.setIdle(wakeStandby = currentSettings.wakeWordEnabled)
             }
         }
     }
@@ -196,10 +583,37 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         intent: JarvisIntentType,
         params: Map<String, String>,
         clarification: String?,
-        original: String
+        original: String,
+        subSteps: List<CommandMatch> = emptyList()
     ): CommandExecutionResult {
         val lang = commandRegistry.detectLanguageHint(original)
         return when (intent) {
+            JarvisIntentType.COMPOUND_MULTI_STEP -> {
+                if (subSteps.isEmpty()) {
+                    CommandExecutionResult("Could not break down the multi-step command.", intent, 0.5f, lang)
+                } else {
+                    val stepResults = subSteps.map { step ->
+                        executeCommandMatch(
+                            intent = step.intent,
+                            params = step.parameters,
+                            clarification = step.clarificationQuestion,
+                            original = original,
+                            subSteps = step.subSteps
+                        )
+                    }
+                    val combined = stepResults.joinToString(" ") { it.replyText }
+                    val pending = stepResults.firstNotNullOfOrNull { it.pendingConfirmation }
+                    repository.logAction("AUTOMATION", "MULTI_STEP", "SUCCESS", combined)
+                    CommandExecutionResult(
+                        replyText = combined,
+                        intent = intent,
+                        confidence = 0.91f,
+                        languageHint = lang,
+                        pendingConfirmation = pending
+                    )
+                }
+            }
+
             JarvisIntentType.AMBIGUOUS_CLARIFICATION -> CommandExecutionResult(
                 replyText = clarification ?: "Could you please clarify what you would like me to do?",
                 intent = intent,
@@ -208,9 +622,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             )
 
             JarvisIntentType.SPEAK_TIME -> {
-                val timeStr = SimpleDateFormat("hh:mm a, EEEE dd MMM", Locale.ENGLISH).format(Date())
+                val timeStr = SimpleDateFormat("hh:mm a, EEEE dd MMMM yyyy", Locale.ENGLISH).format(Date())
                 CommandExecutionResult(
-                    replyText = "The current time is $timeStr.",
+                    replyText = "It is $timeStr.",
                     intent = intent,
                     confidence = 0.95f,
                     languageHint = lang
@@ -233,11 +647,34 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 CommandExecutionResult(msg, intent, 0.92f, lang)
             }
 
+            JarvisIntentType.WEB_SEARCH -> {
+                val query = params["query"].orEmpty()
+                val preferChrome = params["preferChrome"]?.toBooleanStrictOrNull() ?: false
+                val res = automation.searchWeb(query, preferChrome = preferChrome)
+                val msg = res.getOrElse { it.message ?: "Unable to open web search." }
+                repository.logAction("AUTOMATION", "WEB_SEARCH", if (res.isSuccess) "SUCCESS" else "ERROR", msg)
+                CommandExecutionResult(msg, intent, 0.92f, lang)
+            }
+
+            JarvisIntentType.LAUNCH_NAVIGATION -> {
+                val dest = params["destination"].orEmpty()
+                val res = automation.launchNavigation(dest)
+                val msg = res.getOrElse { it.message ?: "Unable to start navigation." }
+                repository.logAction("AUTOMATION", "NAVIGATION", if (res.isSuccess) "SUCCESS" else "ERROR", msg)
+                CommandExecutionResult(msg, intent, 0.93f, lang)
+            }
+
             JarvisIntentType.OPEN_ANDROID_SETTINGS -> {
                 val target = params["target"] ?: "MAIN"
                 val res = automation.openAndroidSettings(target)
                 val msg = res.getOrElse { it.message ?: "Unable to open Android settings." }
                 CommandExecutionResult(msg, intent, 0.89f, lang)
+            }
+
+            JarvisIntentType.BATTERY_SETTINGS -> {
+                val res = automation.openBatteryOptimizationSettings()
+                val msg = res.getOrElse { it.message ?: "Unable to open battery optimization settings." }
+                CommandExecutionResult(msg, intent, 0.92f, lang)
             }
 
             JarvisIntentType.SET_ALARM -> {
@@ -248,6 +685,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 CommandExecutionResult(msg, intent, 0.92f, lang)
             }
 
+            JarvisIntentType.SHOW_ALARMS -> {
+                val res = automation.showSystemAlarms()
+                val msg = res.getOrElse { it.message ?: "Unable to open system Clock alarms." }
+                CommandExecutionResult(msg, intent, 0.93f, lang)
+            }
+
             JarvisIntentType.CREATE_REMINDER -> {
                 val title = params["title"].orEmpty()
                 val triggerAt = params["triggerAt"]?.toLongOrNull() ?: (System.currentTimeMillis() + 3600_000L)
@@ -256,9 +699,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val formatted = SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(triggerAt))
                 refreshBriefing()
                 CommandExecutionResult(
-                    replyText = "Reminder saved for $formatted: $title.",
+                    replyText = "Reminder set for $formatted: $title.",
                     intent = intent,
-                    confidence = 0.91f,
+                    confidence = 0.92f,
                     languageHint = lang
                 )
             }
@@ -301,13 +744,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
             JarvisIntentType.LIST_PENDING_TASKS -> {
                 val pending = repository.getPendingTasks()
-                val msg = if (pending.isEmpty()) {
-                    "You have no pending tasks right now."
-                } else {
-                    "You have ${pending.size} pending task(s): " +
-                        pending.take(5).joinToString("; ") { it.title }
+                val scheduledReminders = repository.getScheduledReminders().take(3)
+                val msg = buildString {
+                    if (pending.isEmpty()) {
+                        append("You have no pending tasks right now.")
+                    } else {
+                        append("You have ${pending.size} pending task(s): ")
+                        append(pending.take(5).joinToString("; ") { it.title })
+                        append(".")
+                    }
+                    if (scheduledReminders.isNotEmpty()) {
+                        append(" Upcoming reminders: ")
+                        append(scheduledReminders.joinToString("; ") { it.title })
+                        append(".")
+                    }
                 }
-                CommandExecutionResult(msg, intent, 0.92f, lang)
+                CommandExecutionResult(msg, intent, 0.93f, lang)
             }
 
             JarvisIntentType.SEARCH_MEMORY -> {
@@ -323,13 +775,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     CommandExecutionResult(msg, intent, 0.90f, lang)
                 } else {
                     val matchedNotes = if (query.isBlank()) notes.value else repository.searchNotes(query)
-                    val msg = if (matchedNotes.isEmpty()) {
-                        "No saved notes matched \"$query\"."
-                    } else {
-                        "Found ${matchedNotes.size} note(s): " +
-                            matchedNotes.take(4).joinToString("; ") { "${it.title}: ${it.content}" }
+                    val fallbackNotes = if (matchedNotes.isEmpty() && query.isNotBlank()) notes.value else matchedNotes
+                    val msg = when {
+                        matchedNotes.isNotEmpty() ->
+                            "Found ${matchedNotes.size} note(s): " + matchedNotes.take(4).joinToString("; ") { "${it.title}: ${it.content}" }
+                        fallbackNotes.isNotEmpty() ->
+                            "No exact note matched \"$query\", opening your ${fallbackNotes.size} saved note(s): " +
+                                fallbackNotes.take(3).joinToString("; ") { it.title }
+                        else -> "You don't have any saved notes matching \"$query\" yet."
                     }
-                    CommandExecutionResult(msg, intent, 0.88f, lang)
+                    CommandExecutionResult(msg, intent, 0.90f, lang, navigateToRoute = "memory")
                 }
             }
 
@@ -349,9 +804,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             JarvisIntentType.CHECK_EMAILS -> {
                 val snapshot = getEmailIntelligenceSnapshot()
                 val msg = if (snapshot.permittedGmailAlerts.isEmpty()) {
-                    "Gmail API OAuth is awaiting external configuration (never uses your password). No permitted Gmail alerts captured yet."
+                    "Gmail API OAuth is not connected yet (JARVIS never uses your password). No permitted Gmail alerts captured yet."
                 } else {
-                    "Gmail OAuth API is awaiting configuration, but ${snapshot.permittedGmailAlerts.size} Gmail notification(s) were captured: " +
+                    "${snapshot.permittedGmailAlerts.size} Gmail notification(s) captured: " +
                         snapshot.permittedGmailAlerts.take(3).joinToString("; ") { it.title }
                 }
                 CommandExecutionResult(msg, intent, 0.90f, lang)
@@ -410,8 +865,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 CommandExecutionResult(briefing.spokenText, intent, 0.94f, lang)
             }
 
+            JarvisIntentType.UNSUPPORTED_ACTION -> {
+                val suggested = params["suggestedSettings"] ?: "MAIN"
+                automation.openAndroidSettings(suggested)
+                CommandExecutionResult(
+                    replyText = "Android restricts apps from toggling system hardware settings silently without root/system privileges. I have opened Android $suggested settings so you can adjust it directly.",
+                    intent = intent,
+                    confidence = 0.91f,
+                    languageHint = lang
+                )
+            }
+
             JarvisIntentType.UNKNOWN -> CommandExecutionResult(
-                replyText = "Offline engine could not confidently match \"$original\". Try commands like \"WhatsApp kholo\", \"Kal mujhe exam ki yaad dilana\", \"Remember my practical exam\", or \"CCSHAU updates batao\". (Cloud AI is disabled in V1.)",
+                replyText = "Offline Command Mode didn't recognize a device action for \"$original\". Switch to Live Conversation Mode with Gemini AI enabled for open-ended questions, or try commands like \"Open Chrome and search for agriculture jobs\", \"Remind me to study at 7 PM\", or \"Navigate to CCSHAU Hisar\".",
                 intent = intent,
                 confidence = 0.25f,
                 languageHint = lang
@@ -497,7 +963,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val isOfficial = portalMonitor.isOfficialAuthorityUrl(cleanUrl)
             repository.addDiscoveredSources(
                 listOf(
-                    com.vipin77h.jarvis.core.database.entity.OpportunitySourceEntity(
+                    OpportunitySourceEntity(
                         name = name.trim(),
                         organization = organization.ifBlank { name }.trim(),
                         url = cleanUrl,
@@ -634,6 +1100,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         automation.openAndroidSettings("NOTIFICATION_LISTENER")
     }
 
+    fun openBatteryOptimizationGuidance() {
+        automation.openBatteryOptimizationSettings().onFailure {
+            _statusBanner.value = it.message ?: "Unable to open battery settings."
+        }
+    }
+
     fun markNotificationRead(id: Long) {
         viewModelScope.launch { repository.markNotificationHandled(id) }
     }
@@ -681,7 +1153,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Settings & Security
+    // Voice, Wake Word & Cloud AI Settings
     fun setVoiceLanguage(langTag: String) {
         viewModelScope.launch {
             preferences.setVoiceLanguage(langTag)
@@ -689,8 +1161,109 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setAutoDetectLanguage(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoDetectLanguage(enabled) }
+    }
+
     fun setSpeakResponses(enabled: Boolean) {
         viewModelScope.launch { preferences.setSpeakResponses(enabled) }
+    }
+
+    fun setVoiceSpeechRate(rate: Float) {
+        viewModelScope.launch { preferences.setVoiceSpeechRate(rate) }
+    }
+
+    fun setVoicePitch(pitch: Float) {
+        viewModelScope.launch { preferences.setVoicePitch(pitch) }
+    }
+
+    fun setPreferredTtsVoiceName(voiceName: String) {
+        viewModelScope.launch { preferences.setPreferredTtsVoiceName(voiceName) }
+    }
+
+    fun setVoiceSoundFeedbackEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setVoiceSoundFeedbackEnabled(enabled) }
+    }
+
+    fun setLiveInactivityTimeoutSec(seconds: Int) {
+        viewModelScope.launch { preferences.setLiveInactivityTimeoutSec(seconds) }
+    }
+
+    fun testVoicePlayback() {
+        val current = settings.value
+        val sample = if (current.voiceLanguage == "hi-IN") {
+            "नमस्ते, मैं जार्विस हूँ। आवाज़ की गति और स्पष्टता बिल्कुल ठीक है।"
+        } else {
+            "Yes, I'm listening. Speech rate and voice clarity are calibrated."
+        }
+        voiceManager.speak(sample, current.voiceLanguage)
+    }
+
+    fun setCloudAiConsentGranted(granted: Boolean) {
+        viewModelScope.launch {
+            preferences.setCloudAiConsentGranted(granted)
+            _statusBanner.value = if (granted) {
+                "Cloud Gemini AI enabled for Live Conversation Mode."
+            } else {
+                "Cloud Gemini AI disabled. Offline Command Mode remains active."
+            }
+        }
+    }
+
+    fun setSaveConversationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setSaveConversationsEnabled(enabled)
+        }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setWakeWordEnabled(enabled)
+            if (enabled) {
+                JarvisWakeWordService.start(getApplication())
+                if (!_isLiveCallActive.value && voiceStatus.value == AssistantVoiceStatus.IDLE) {
+                    voiceManager.setIdle(wakeStandby = true)
+                }
+                _statusBanner.value = "Background \"Hey JARVIS\" wake-word standby started."
+            } else {
+                JarvisWakeWordService.stop(getApplication())
+                if (voiceStatus.value == AssistantVoiceStatus.WAKE_STANDBY) {
+                    voiceManager.setIdle(wakeStandby = false)
+                }
+                _statusBanner.value = "Wake-word microphone service stopped."
+            }
+        }
+    }
+
+    fun setWakeWordSensitivity(value: Float) {
+        viewModelScope.launch {
+            preferences.setWakeWordSensitivity(value)
+        }
+    }
+
+    fun calibrateWakeWordTemplate() {
+        if (_isCalibratingWakeWord.value) return
+        viewModelScope.launch {
+            _isCalibratingWakeWord.value = true
+            val res = voiceManager.captureWakeWordCalibrationSample()
+            _isCalibratingWakeWord.value = false
+            res.onSuccess { template ->
+                preferences.setWakeWordTemplateJson(template)
+                _statusBanner.value = "Personalized \"Hey JARVIS\" voice template calibrated."
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "Calibration failed."
+            }
+            if (settings.value.wakeWordEnabled) {
+                JarvisWakeWordService.resumeAfterConversation(getApplication())
+            }
+        }
+    }
+
+    fun resetWakeWordTemplate() {
+        viewModelScope.launch {
+            preferences.setWakeWordTemplateJson("")
+            _statusBanner.value = "Reset to generic \"Hey JARVIS\" acoustic detector."
+        }
     }
 
     fun setBiometricLock(enabled: Boolean) {
@@ -728,6 +1301,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun clearAllLocalData() {
         viewModelScope.launch {
             repository.clearAllUserData()
+            _activeSessionId.value = UUID.randomUUID().toString()
             refreshBriefing()
             _statusBanner.value = "All local user records cleared."
         }
@@ -737,6 +1311,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        liveTurnJob?.cancel()
         voiceManager.release()
     }
 }

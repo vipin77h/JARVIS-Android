@@ -1,11 +1,12 @@
 package com.vipin77h.jarvis
 
 import android.app.Application
+import com.vipin77h.jarvis.core.ai.ConversationEngine
+import com.vipin77h.jarvis.core.ai.FirebaseGeminiConversationProvider
 import com.vipin77h.jarvis.core.automation.AndroidAutomationEngine
 import com.vipin77h.jarvis.core.automation.JarvisNotificationHelper
 import com.vipin77h.jarvis.core.briefing.DailyBriefingBuilder
 import com.vipin77h.jarvis.core.command.CommandRegistry
-import com.vipin77h.jarvis.core.command.DisabledCloudAiEngine
 import com.vipin77h.jarvis.core.command.OptionalCloudAiEngine
 import com.vipin77h.jarvis.core.data.BackupManager
 import com.vipin77h.jarvis.core.data.JarvisPreferences
@@ -33,13 +34,15 @@ class JarvisAppContainer(application: Application) {
     val backupManager: BackupManager by lazy { BackupManager(repository) }
     val commandRegistry: CommandRegistry by lazy { CommandRegistry() }
     val automationEngine: AndroidAutomationEngine by lazy { AndroidAutomationEngine(application) }
-    val voiceManager: JarvisVoiceManager by lazy { JarvisVoiceManager(application) }
+    val voiceManager: JarvisVoiceManager by lazy { JarvisVoiceManager(application, automationEngine) }
     val portalMonitor: OfficialPortalMonitor by lazy { OfficialPortalMonitor() }
     val examAlertManager: AllIndiaExamAlertManager by lazy { AllIndiaExamAlertManager(application, repository, automationEngine) }
     val gmailService: GmailIntelligenceService by lazy { GmailIntelligenceService() }
     val taskPlanner: AutonomousTaskPlanner by lazy { AutonomousTaskPlanner(repository, portalMonitor) }
     val briefingBuilder: DailyBriefingBuilder by lazy { DailyBriefingBuilder(repository) }
-    val cloudAiEngine: OptionalCloudAiEngine by lazy { DisabledCloudAiEngine() }
+    val geminiProvider: FirebaseGeminiConversationProvider by lazy { FirebaseGeminiConversationProvider(application) }
+    val cloudAiEngine: OptionalCloudAiEngine by lazy { geminiProvider }
+    val conversationEngine: ConversationEngine by lazy { ConversationEngine(commandRegistry, geminiProvider) }
 }
 
 class JarvisApplication : Application() {

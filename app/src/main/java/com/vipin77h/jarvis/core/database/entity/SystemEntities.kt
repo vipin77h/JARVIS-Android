@@ -20,6 +20,33 @@ data class ConversationHistoryEntity(
 )
 
 @Entity(
+    tableName = "conversation_sessions",
+    indices = [Index(value = ["updatedAt"])]
+)
+data class ConversationSessionEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val language: String = "HINGLISH",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "live_conversation_turns",
+    indices = [Index(value = ["conversationId"]), Index(value = ["timestamp"])]
+)
+data class LiveConversationTurnEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val conversationId: String,
+    val conversationTitle: String,
+    val userMessage: String,
+    val aiResponse: String,
+    val language: String = "HINGLISH",
+    val providerLabel: String = "LOCAL",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(
     tableName = "automation_rules",
     indices = [Index(value = ["isEnabled"]), Index(value = ["triggerType"])]
 )

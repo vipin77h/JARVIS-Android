@@ -85,4 +85,50 @@ class CommandRegistryTest {
         val ado = registry.recognize("Show All-India B.Sc. Agriculture ADO exams")
         assertEquals(JarvisIntentType.CCSHAU_UPDATES, ado.intent)
     }
+
+    @Test
+    fun `parses evening study reminder cleanly`() {
+        val match = registry.recognize("Remind me to study at 7 PM")
+        assertEquals(JarvisIntentType.CREATE_REMINDER, match.intent)
+        assertTrue(match.parameters["title"].orEmpty().contains("study", ignoreCase = true))
+        val triggerAt = match.parameters["triggerAt"]!!.toLong()
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = triggerAt }
+        assertEquals(19, cal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(0, cal.get(java.util.Calendar.MINUTE))
+    }
+
+    @Test
+    fun `recognizes multi-step open Chrome and search command`() {
+        val match = registry.recognize("Open Chrome and search for today's agriculture job opportunities")
+        assertEquals(JarvisIntentType.COMPOUND_MULTI_STEP, match.intent)
+        assertEquals(1, match.subSteps.size)
+        val step = match.subSteps.first()
+        assertEquals(JarvisIntentType.WEB_SEARCH, step.intent)
+        assertEquals("true", step.parameters["preferChrome"])
+        assertTrue(step.parameters["query"].orEmpty().contains("agriculture job opportunities"))
+    }
+
+    @Test
+    fun `recognizes today tasks and college notes queries`() {
+        val todo = registry.recognize("What do I have to do today?")
+        assertEquals(JarvisIntentType.LIST_PENDING_TASKS, todo.intent)
+
+        val notes = registry.recognize("Open my college notes")
+        assertEquals(JarvisIntentType.SEARCH_MEMORY, notes.intent)
+        assertTrue(notes.parameters["query"].orEmpty().contains("college", ignoreCase = true))
+    }
+
+    @Test
+    fun `recognizes navigation, show alarms, and unsupported hardware toggles honestly`() {
+        val nav = registry.recognize("Navigate to CCSHAU Hisar")
+        assertEquals(JarvisIntentType.LAUNCH_NAVIGATION, nav.intent)
+        assertEquals("CCSHAU Hisar", nav.parameters["destination"])
+
+        val alarms = registry.recognize("Show my alarms")
+        assertEquals(JarvisIntentType.SHOW_ALARMS, alarms.intent)
+
+        val unsupported = registry.recognize("Turn off Wi-Fi")
+        assertEquals(JarvisIntentType.UNSUPPORTED_ACTION, unsupported.intent)
+        assertEquals("WIFI", unsupported.parameters["suggestedSettings"])
+    }
 }

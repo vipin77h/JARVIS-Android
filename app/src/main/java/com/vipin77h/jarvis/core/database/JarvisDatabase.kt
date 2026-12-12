@@ -13,8 +13,10 @@ import com.vipin77h.jarvis.core.database.entity.AcademicNoticeEntity
 import com.vipin77h.jarvis.core.database.entity.AutomationRuleEntity
 import com.vipin77h.jarvis.core.database.entity.BusinessIdeaEntity
 import com.vipin77h.jarvis.core.database.entity.ConversationHistoryEntity
+import com.vipin77h.jarvis.core.database.entity.ConversationSessionEntity
 import com.vipin77h.jarvis.core.database.entity.EmailSummaryEntity
 import com.vipin77h.jarvis.core.database.entity.ExecutionLogEntity
+import com.vipin77h.jarvis.core.database.entity.LiveConversationTurnEntity
 import com.vipin77h.jarvis.core.database.entity.NotificationRecordEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunityEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunitySourceEntity
@@ -36,10 +38,12 @@ import com.vipin77h.jarvis.core.database.entity.UserPreferenceEntity
         AcademicNoticeEntity::class,
         BusinessIdeaEntity::class,
         ConversationHistoryEntity::class,
+        ConversationSessionEntity::class,
+        LiveConversationTurnEntity::class,
         AutomationRuleEntity::class,
         ExecutionLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -64,6 +68,39 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS conversation_sessions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        language TEXT NOT NULL DEFAULT 'HINGLISH',
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_conversation_sessions_updatedAt ON conversation_sessions(updatedAt)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS live_conversation_turns (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        conversationId TEXT NOT NULL,
+                        conversationTitle TEXT NOT NULL,
+                        userMessage TEXT NOT NULL,
+                        aiResponse TEXT NOT NULL,
+                        language TEXT NOT NULL DEFAULT 'HINGLISH',
+                        providerLabel TEXT NOT NULL DEFAULT 'LOCAL',
+                        timestamp INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_live_conversation_turns_conversationId ON live_conversation_turns(conversationId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_live_conversation_turns_timestamp ON live_conversation_turns(timestamp)")
+            }
+        }
+
         @Volatile
         private var instance: JarvisDatabase? = null
 
@@ -74,7 +111,7 @@ abstract class JarvisDatabase : RoomDatabase() {
                     JarvisDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

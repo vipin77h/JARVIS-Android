@@ -5,8 +5,10 @@ import com.vipin77h.jarvis.core.database.entity.AcademicNoticeEntity
 import com.vipin77h.jarvis.core.database.entity.AutomationRuleEntity
 import com.vipin77h.jarvis.core.database.entity.BusinessIdeaEntity
 import com.vipin77h.jarvis.core.database.entity.ConversationHistoryEntity
+import com.vipin77h.jarvis.core.database.entity.ConversationSessionEntity
 import com.vipin77h.jarvis.core.database.entity.EmailSummaryEntity
 import com.vipin77h.jarvis.core.database.entity.ExecutionLogEntity
+import com.vipin77h.jarvis.core.database.entity.LiveConversationTurnEntity
 import com.vipin77h.jarvis.core.database.entity.NotificationRecordEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunityEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunitySourceEntity
@@ -39,6 +41,7 @@ class JarvisRepository(private val db: JarvisDatabase) {
     val emailSummaries: Flow<List<EmailSummaryEntity>> = intelligenceDao.observeEmailSummaries()
 
     val conversationHistory: Flow<List<ConversationHistoryEntity>> = systemDao.observeConversationHistory()
+    val conversationSessions: Flow<List<ConversationSessionEntity>> = systemDao.observeConversationSessions()
     val automationRules: Flow<List<AutomationRuleEntity>> = systemDao.observeAutomationRules()
     val executionLogs: Flow<List<ExecutionLogEntity>> = systemDao.observeExecutionLogs()
 
@@ -317,6 +320,83 @@ class JarvisRepository(private val db: JarvisDatabase) {
         systemDao.clearConversationHistory()
     }
 
+    fun observeLiveTurns(sessionId: String): Flow<List<LiveConversationTurnEntity>> =
+        systemDao.observeLiveTurnsForSession(sessionId)
+
+    suspend fun getLiveTurnsSnapshot(sessionId: String): List<LiveConversationTurnEntity> =
+        systemDao.getLiveTurnsSnapshot(sessionId)
+
+    suspend fun searchLiveConversationHistory(query: String): List<LiveConversationTurnEntity> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        return systemDao.searchLiveTurns(clean)
+    }
+
+    suspend fun createOrUpdateSession(
+        sessionId: String,
+        title: String,
+        language: String = "HINGLISH"
+    ) {
+        val now = System.currentTimeMillis()
+        systemDao.upsertConversationSession(
+            ConversationSessionEntity(
+                id = sessionId,
+                title = title.ifBlank { "Live Conversation" }.take(80),
+                language = language,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+    }
+
+    suspend fun saveLiveTurn(
+        conversationId: String,
+        conversationTitle: String,
+        userMessage: String,
+        aiResponse: String,
+        language: String = "HINGLISH",
+        providerLabel: String = "LOCAL"
+    ): Long? {
+        if (PrivacySanitizer.containsSensitiveAuthContent(userMessage, aiResponse)) {
+            logAction("PRIVACY", "SKIP_SENSITIVE_TURN", "SUCCESS", "Skipped saving turn containing sensitive auth data")
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val cleanTitle = conversationTitle.ifBlank { userMessage.take(48).ifBlank { "Live Conversation" } }
+        systemDao.upsertConversationSession(
+            ConversationSessionEntity(
+                id = conversationId,
+                title = cleanTitle.take(80),
+                language = language,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        return systemDao.insertLiveTurn(
+            LiveConversationTurnEntity(
+                conversationId = conversationId,
+                conversationTitle = cleanTitle.take(80),
+                userMessage = userMessage,
+                aiResponse = aiResponse,
+                language = language,
+                providerLabel = providerLabel,
+                timestamp = now
+            )
+        )
+    }
+
+    suspend fun deleteConversationSession(sessionId: String) {
+        systemDao.deleteLiveTurnsForSession(sessionId)
+        systemDao.deleteConversationSession(sessionId)
+        logAction("MEMORY", "DELETE_SESSION", "SUCCESS", "Deleted conversation session $sessionId")
+    }
+
+    suspend fun clearAllLiveConversations() {
+        systemDao.clearAllLiveTurns()
+        systemDao.clearConversationSessions()
+        logAction("MEMORY", "CLEAR_SESSIONS", "SUCCESS", "Cleared all live conversation history")
+    }
+
     suspend fun setAutomationRuleEnabled(id: Long, enabled: Boolean) {
         systemDao.setAutomationRuleEnabled(id, enabled)
     }
@@ -343,6 +423,8 @@ class JarvisRepository(private val db: JarvisDatabase) {
         memoryDao.clearBusinessIdeas()
         intelligenceDao.clearNotifications()
         systemDao.clearConversationHistory()
+        systemDao.clearAllLiveTurns()
+        systemDao.clearConversationSessions()
         systemDao.clearExecutionLogs()
         logAction("SECURITY", "WIPE_LOCAL_DATA", "SUCCESS", "User cleared local JARVIS records")
     }

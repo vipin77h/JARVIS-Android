@@ -18,19 +18,23 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Agriculture
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.NoteAlt
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -56,6 +60,7 @@ import com.vipin77h.jarvis.core.database.entity.SavedNoteEntity
 import com.vipin77h.jarvis.core.database.entity.TaskEntity
 import com.vipin77h.jarvis.core.opportunities.AgriBusinessEvaluation
 import com.vipin77h.jarvis.core.voice.AssistantVoiceStatus
+import com.vipin77h.jarvis.core.voice.WakeServiceStatus
 import com.vipin77h.jarvis.ui.components.JarvisCoreOrb
 import com.vipin77h.jarvis.ui.components.JarvisHudCard
 import com.vipin77h.jarvis.ui.theme.JarvisAmberWarning
@@ -73,6 +78,8 @@ import com.vipin77h.jarvis.ui.theme.JarvisTextSecondary
 fun HomeScreen(
     voiceStatus: AssistantVoiceStatus,
     voiceAmplitude: Float,
+    wakeStandbyAmplitude: Float,
+    wakeServiceStatus: WakeServiceStatus,
     partialTranscript: String,
     settings: JarvisSettingsState,
     briefing: DailyBriefingSummary?,
@@ -82,6 +89,8 @@ fun HomeScreen(
     agriEvaluations: List<AgriBusinessEvaluation>,
     notes: List<SavedNoteEntity>,
     onToggleVoice: () -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onOpenLiveConversation: () -> Unit,
     onSubmitCommand: (String) -> Unit,
     onPlayBriefing: () -> Unit,
     onOpenTab: (String) -> Unit,
@@ -90,6 +99,17 @@ fun HomeScreen(
 ) {
     var quickCommand by rememberSaveable { mutableStateOf("") }
     var quickNote by rememberSaveable { mutableStateOf("") }
+
+    val effectiveVoiceStatus = if (voiceStatus == AssistantVoiceStatus.IDLE && wakeServiceStatus == WakeServiceStatus.STANDBY_LISTENING) {
+        AssistantVoiceStatus.WAKE_STANDBY
+    } else {
+        voiceStatus
+    }
+    val effectiveAmplitude = if (effectiveVoiceStatus == AssistantVoiceStatus.WAKE_STANDBY) {
+        wakeStandbyAmplitude
+    } else {
+        voiceAmplitude
+    }
 
     LazyColumn(
         modifier = modifier
@@ -111,7 +131,7 @@ fun HomeScreen(
                         color = JarvisElectricBlue
                     )
                     Text(
-                        text = "OWNER: ${settings.ownerName.uppercase()} · OFFLINE-FIRST V1",
+                        text = "OWNER: ${settings.ownerName.uppercase()} · VOICE-FIRST HUD",
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisTextMuted
                     )
@@ -139,11 +159,39 @@ fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     JarvisCoreOrb(
-                        status = voiceStatus,
-                        amplitude = voiceAmplitude,
+                        status = effectiveVoiceStatus,
+                        amplitude = effectiveAmplitude,
                         onToggleVoice = onToggleVoice,
                         orbSize = 148.dp
                     )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = settings.wakeWordEnabled,
+                            onClick = { onToggleWakeWord(!settings.wakeWordEnabled) },
+                            label = {
+                                Text(
+                                    if (settings.wakeWordEnabled) "\"Hey JARVIS\" ON" else "\"Hey JARVIS\" OFF"
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Hearing, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.testTag("home_wake_chip")
+                        )
+                        OutlinedButton(
+                            onClick = onOpenLiveConversation,
+                            modifier = Modifier.testTag("home_live_mode_button")
+                        ) {
+                            Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Live Voice")
+                        }
+                    }
                     if (partialTranscript.isNotBlank()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
@@ -238,7 +286,7 @@ fun HomeScreen(
                             modifier = Modifier.testTag("home_play_briefing_button")
                         ) {
                             Icon(
-                                imageVector = if (settings.speakResponses) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                                imageVector = if (settings.speakResponses) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )

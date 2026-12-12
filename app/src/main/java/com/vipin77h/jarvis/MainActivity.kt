@@ -3,7 +3,6 @@ package com.vipin77h.jarvis
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -48,6 +46,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,12 +61,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.vipin77h.jarvis.core.ai.configureAppCheck
+import com.vipin77h.jarvis.core.voice.JarvisWakeWordService
 import com.vipin77h.jarvis.ui.screens.AssistantScreen
 import com.vipin77h.jarvis.ui.screens.HomeScreen
 import com.vipin77h.jarvis.ui.screens.MemoryScreen
@@ -79,6 +83,7 @@ import com.vipin77h.jarvis.ui.theme.JarvisElectricBlue
 import com.vipin77h.jarvis.ui.theme.JarvisTextSecondary
 import com.vipin77h.jarvis.ui.theme.JarvisTheme
 import com.vipin77h.jarvis.ui.theme.JarvisVoidBlack
+import com.vipin77h.jarvis.ui.viewmodel.AssistantMode
 import com.vipin77h.jarvis.ui.viewmodel.JarvisViewModel
 
 sealed class JarvisRoute(val route: String, val label: String, val icon: ImageVector) {
@@ -96,6 +101,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Must run synchronously before ViewModels, Compose UI, or Firebase AI calls initialize.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         launchActionState = intent?.action
 
@@ -153,6 +160,7 @@ fun JarvisRootApp(
     vm: JarvisViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -169,11 +177,28 @@ fun JarvisRootApp(
     val automationRules by vm.automationRules.collectAsStateWithLifecycle()
     val executionLogs by vm.executionLogs.collectAsStateWithLifecycle()
 
+    val assistantMode by vm.assistantMode.collectAsStateWithLifecycle()
     val voiceStatus by vm.voiceStatus.collectAsStateWithLifecycle()
     val partialTranscript by vm.partialTranscript.collectAsStateWithLifecycle()
     val voiceAmplitude by vm.voiceAmplitude.collectAsStateWithLifecycle()
+    val wakeStandbyAmplitude by vm.wakeStandbyAmplitude.collectAsStateWithLifecycle()
+    val wakeServiceStatus by vm.wakeServiceStatus.collectAsStateWithLifecycle()
     val voiceError by vm.voiceError.collectAsStateWithLifecycle()
     val voiceLatencyMs by vm.voiceLatencyMs.collectAsStateWithLifecycle()
+    val availableVoices by vm.availableVoices.collectAsStateWithLifecycle()
+    val availableVoices by vm.availableVoices.collectAsStateWithLifecycle()
+
+    val isLiveCallActive by vm.isLiveCallActive.collectAsStateWithLifecycle()
+    val isLiveMuted by vm.isLiveMuted.collectAsStateWithLifecycle()
+    val streamingReplyText by vm.streamingReplyText.collectAsStateWithLifecycle()
+    val liveErrorBanner by vm.liveErrorBanner.collectAsStateWithLifecycle()
+    val liveTurns by vm.activeLiveTurns.collectAsStateWithLifecycle()
+    val liveSessions by vm.conversationSessions.collectAsStateWithLifecycle()
+    val activeSessionId by vm.activeSessionId.collectAsStateWithLifecycle()
+    val historySearchResults by vm.historySearchResults.collectAsStateWithLifecycle()
+    val isCalibratingWakeWord by vm.isCalibratingWakeWord.collectAsStateWithLifecycle()
+    val ignoringBatteryOptimizations by vm.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
+
     val pendingConfirmation by vm.pendingConfirmation.collectAsStateWithLifecycle()
     val latestBriefing by vm.latestBriefing.collectAsStateWithLifecycle()
     val latestPlannerReport by vm.latestPlannerReport.collectAsStateWithLifecycle()
@@ -186,6 +211,7 @@ fun JarvisRootApp(
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var pendingMicAction by remember { mutableStateOf<String>("VOICE") }
     var biometricUnlocked by remember { mutableStateOf(false) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -193,22 +219,45 @@ fun JarvisRootApp(
     ) { granted ->
         hasMicPermission = granted
         if (granted) {
-            vm.toggleVoiceListening()
+            when (pendingMicAction) {
+                "WAKE" -> vm.setWakeWordEnabled(true)
+                "CALIBRATE" -> vm.calibrateWakeWordTemplate()
+                "LIVE" -> vm.startLiveConversation()
+                else -> vm.toggleVoiceListening()
+            }
         } else {
             vm.showBanner("Microphone permission denied. Text commands continue to work offline.")
         }
     }
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            vm.showBanner("Notification posting permission denied. Local reminders remain visible inside Memory.")
+    fun requestMicFor(actionKey: String, onAlreadyGranted: () -> Unit) {
+        if (hasMicPermission) {
+            onAlreadyGranted()
+        } else {
+            pendingMicAction = actionKey
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasMicPermission = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                vm.refreshPermissionSnapshot()
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                vm.onAppBackgrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
         vm.refreshPermissionSnapshot()
+        vm.navigationRequests.collect { route ->
+            navController.navigate(route) { launchSingleTop = true }
+        }
     }
 
     LaunchedEffect(launchAction) {
@@ -221,6 +270,11 @@ fun JarvisRootApp(
             "com.vipin77h.jarvis.ACTION_DAILY_BRIEFING" -> {
                 navController.navigate(JarvisRoute.Home.route) { launchSingleTop = true }
                 vm.refreshBriefing(speakAloud = true)
+                onConsumeLaunchAction()
+            }
+            JarvisWakeWordService.ACTION_WAKE_CONVERSATION -> {
+                navController.navigate(JarvisRoute.Assistant.route) { launchSingleTop = true }
+                vm.onWakeWordTriggered()
                 onConsumeLaunchAction()
             }
         }
@@ -340,6 +394,8 @@ fun JarvisRootApp(
                     HomeScreen(
                         voiceStatus = voiceStatus,
                         voiceAmplitude = voiceAmplitude,
+                        wakeStandbyAmplitude = wakeStandbyAmplitude,
+                        wakeServiceStatus = wakeServiceStatus,
                         partialTranscript = partialTranscript,
                         settings = settings,
                         briefing = latestBriefing,
@@ -349,8 +405,19 @@ fun JarvisRootApp(
                         agriEvaluations = vm.agriEvaluations,
                         notes = notes,
                         onToggleVoice = {
-                            if (hasMicPermission) vm.toggleVoiceListening()
-                            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            requestMicFor("VOICE") { vm.toggleVoiceListening() }
+                        },
+                        onToggleWakeWord = { enabled ->
+                            if (enabled) {
+                                requestMicFor("WAKE") { vm.setWakeWordEnabled(true) }
+                            } else {
+                                vm.setWakeWordEnabled(false)
+                            }
+                        },
+                        onOpenLiveConversation = {
+                            vm.setAssistantMode(AssistantMode.LIVE_CONVERSATION)
+                            navigateTo(JarvisRoute.Assistant.route)
+                            requestMicFor("LIVE") { vm.startLiveConversation() }
                         },
                         onSubmitCommand = { vm.submitCommand(it) },
                         onPlayBriefing = { vm.refreshBriefing(speakAloud = true) },
@@ -361,7 +428,9 @@ fun JarvisRootApp(
 
                 composable(JarvisRoute.Assistant.route) {
                     AssistantScreen(
+                        assistantMode = assistantMode,
                         voiceStatus = voiceStatus,
+                        voiceAmplitude = voiceAmplitude,
                         partialTranscript = partialTranscript,
                         voiceError = voiceError,
                         voiceLatencyMs = voiceLatencyMs,
@@ -369,14 +438,37 @@ fun JarvisRootApp(
                         hasMicPermission = hasMicPermission,
                         history = history,
                         plannerReport = latestPlannerReport,
+                        isLiveCallActive = isLiveCallActive,
+                        isLiveMuted = isLiveMuted,
+                        streamingReplyText = streamingReplyText,
+                        liveErrorBanner = liveErrorBanner,
+                        wakeServiceStatus = wakeServiceStatus,
+                        liveTurns = liveTurns,
+                        liveSessions = liveSessions,
+                        activeSessionId = activeSessionId,
+                        historySearchResults = historySearchResults,
+                        onSelectMode = { vm.setAssistantMode(it) },
                         onRequestMicPermission = {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            requestMicFor("VOICE") { vm.toggleVoiceListening() }
                         },
                         onToggleVoice = { vm.toggleVoiceListening() },
                         onStopSpeaking = { vm.stopSpeaking() },
                         onSubmitCommand = { vm.submitCommand(it) },
                         onSelectLanguage = { vm.setVoiceLanguage(it) },
-                        onPrepareWhatsApp = { r, m -> vm.prepareWhatsAppDraft(r, m) }
+                        onPrepareWhatsApp = { r, m -> vm.prepareWhatsAppDraft(r, m) },
+                        onStartLiveCall = {
+                            requestMicFor("LIVE") { vm.startLiveConversation() }
+                        },
+                        onEndLiveCall = { vm.endLiveConversation() },
+                        onToggleLiveMute = { vm.toggleLiveMute() },
+                        onInterruptLiveSpeak = { vm.interruptSpeakingAndListen() },
+                        onEnableCloudAi = { vm.setCloudAiConsentGranted(true) },
+                        onNewLiveSession = { vm.startNewLiveSession() },
+                        onSelectLiveSession = { vm.selectLiveSession(it) },
+                        onDeleteLiveSession = { vm.deleteLiveSession(it) },
+                        onClearAllLiveSessions = { vm.clearAllLiveSessions() },
+                        onToggleSaveConversations = { vm.setSaveConversationsEnabled(it) },
+                        onSearchLiveHistory = { vm.searchLiveHistory(it) }
                     )
                 }
 
@@ -439,11 +531,38 @@ fun JarvisRootApp(
                     SettingsScreen(
                         settings = settings,
                         cloudAiStatusLabel = vm.cloudAiStatusLabel(),
+                        wakeServiceStatus = wakeServiceStatus,
+                        isCalibratingWakeWord = isCalibratingWakeWord,
+                        ignoringBatteryOptimizations = ignoringBatteryOptimizations,
                         notificationAccessGranted = notificationAccessGranted,
+                        availableVoices = availableVoices,
                         automationRules = automationRules,
                         executionLogs = executionLogs,
                         onSelectVoiceLanguage = { vm.setVoiceLanguage(it) },
+                        onToggleAutoDetectLanguage = { vm.setAutoDetectLanguage(it) },
                         onToggleSpeakResponses = { vm.setSpeakResponses(it) },
+                        onChangeVoiceSpeechRate = { vm.setVoiceSpeechRate(it) },
+                        onChangeVoicePitch = { vm.setVoicePitch(it) },
+                        onSelectTtsVoice = { vm.setPreferredTtsVoiceName(it) },
+                        onToggleVoiceSoundFeedback = { vm.setVoiceSoundFeedbackEnabled(it) },
+                        onChangeInactivityTimeoutSec = { vm.setLiveInactivityTimeoutSec(it) },
+                        onTestVoicePlayback = { vm.testVoicePlayback() },
+                        onToggleWakeWord = { enabled ->
+                            if (enabled) {
+                                requestMicFor("WAKE") { vm.setWakeWordEnabled(true) }
+                            } else {
+                                vm.setWakeWordEnabled(false)
+                            }
+                        },
+                        onChangeWakeWordSensitivity = { vm.setWakeWordSensitivity(it) },
+                        onCalibrateWakeWord = {
+                            requestMicFor("CALIBRATE") { vm.calibrateWakeWordTemplate() }
+                        },
+                        onResetWakeWordTemplate = { vm.resetWakeWordTemplate() },
+                        onOpenBatterySettings = { vm.openBatteryOptimizationGuidance() },
+                        onToggleCloudAiConsent = { vm.setCloudAiConsentGranted(it) },
+                        onToggleSaveConversations = { vm.setSaveConversationsEnabled(it) },
+                        onClearLiveConversations = { vm.clearAllLiveSessions() },
                         onToggleBiometricLock = { vm.setBiometricLock(it) },
                         onToggleBackgroundMonitoring = { vm.setBackgroundMonitoring(it) },
                         onToggleExcludedPackage = { pkg, ex -> vm.toggleExcludedPackage(pkg, ex) },

@@ -9,8 +9,10 @@ import com.vipin77h.jarvis.core.database.entity.AcademicNoticeEntity
 import com.vipin77h.jarvis.core.database.entity.AutomationRuleEntity
 import com.vipin77h.jarvis.core.database.entity.BusinessIdeaEntity
 import com.vipin77h.jarvis.core.database.entity.ConversationHistoryEntity
+import com.vipin77h.jarvis.core.database.entity.ConversationSessionEntity
 import com.vipin77h.jarvis.core.database.entity.EmailSummaryEntity
 import com.vipin77h.jarvis.core.database.entity.ExecutionLogEntity
+import com.vipin77h.jarvis.core.database.entity.LiveConversationTurnEntity
 import com.vipin77h.jarvis.core.database.entity.NotificationRecordEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunityEntity
 import com.vipin77h.jarvis.core.database.entity.OpportunitySourceEntity
@@ -216,6 +218,36 @@ interface SystemDao {
 
     @Query("UPDATE automation_rules SET lastRunAt = :lastRunAt, status = :status WHERE triggerType = :triggerType")
     suspend fun updateRuleRun(triggerType: String, lastRunAt: Long, status: String)
+
+    @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC")
+    fun observeConversationSessions(): Flow<List<ConversationSessionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversationSession(session: ConversationSessionEntity)
+
+    @Query("DELETE FROM conversation_sessions WHERE id = :sessionId")
+    suspend fun deleteConversationSession(sessionId: String)
+
+    @Query("DELETE FROM conversation_sessions")
+    suspend fun clearConversationSessions()
+
+    @Query("SELECT * FROM live_conversation_turns WHERE conversationId = :conversationId ORDER BY timestamp ASC")
+    fun observeLiveTurnsForSession(conversationId: String): Flow<List<LiveConversationTurnEntity>>
+
+    @Query("SELECT * FROM live_conversation_turns WHERE conversationId = :conversationId ORDER BY timestamp ASC")
+    suspend fun getLiveTurnsSnapshot(conversationId: String): List<LiveConversationTurnEntity>
+
+    @Query("SELECT * FROM live_conversation_turns WHERE userMessage LIKE '%' || :query || '%' OR aiResponse LIKE '%' || :query || '%' OR conversationTitle LIKE '%' || :query || '%' ORDER BY timestamp DESC LIMIT 100")
+    suspend fun searchLiveTurns(query: String): List<LiveConversationTurnEntity>
+
+    @Insert
+    suspend fun insertLiveTurn(turn: LiveConversationTurnEntity): Long
+
+    @Query("DELETE FROM live_conversation_turns WHERE conversationId = :conversationId")
+    suspend fun deleteLiveTurnsForSession(conversationId: String)
+
+    @Query("DELETE FROM live_conversation_turns")
+    suspend fun clearAllLiveTurns()
 
     @Query("SELECT * FROM execution_logs ORDER BY timestamp DESC LIMIT 100")
     fun observeExecutionLogs(): Flow<List<ExecutionLogEntity>>
